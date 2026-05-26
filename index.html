@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Smart Emotional State Simulator</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<style>
+:root{
+  --bg:#0f1117;
+  --panel:#161a23;
+  --text:#e6e6e6;
+  --accent:#00e0ff;
+}
+body{
+  margin:0;
+  font-family:Segoe UI, sans-serif;
+  background:var(--bg);
+  color:var(--text);
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+}
+header{
+  padding:20px;
+  font-size:22px;
+  font-weight:bold;
+  letter-spacing:1px;
+}
+.dashboard{
+  width:95%;
+  max-width:1200px;
+  display:grid;
+  grid-template-columns:1fr 1fr;
+  gap:20px;
+}
+.card{
+  background:var(--panel);
+  padding:20px;
+  border-radius:12px;
+  box-shadow:0 0 20px rgba(0,0,0,0.5);
+}
+.score-display{
+  font-size:40px;
+  font-weight:bold;
+}
+.mood-label{
+  font-size:20px;
+  margin-top:10px;
+}
+.orb{
+  width:150px;
+  height:150px;
+  border-radius:50%;
+  margin:20px auto;
+  transition:background 0.5s ease, box-shadow 0.5s ease;
+  animation:pulse 2s infinite;
+}
+@keyframes pulse{
+  0%{transform:scale(1);}
+  50%{transform:scale(1.05);}
+  100%{transform:scale(1);}
+}
+.log{
+  max-height:250px;
+  overflow:auto;
+  font-size:13px;
+}
+button{
+  padding:10px 15px;
+  margin:5px;
+  border:none;
+  border-radius:6px;
+  cursor:pointer;
+}
+.btn-primary{background:#007bff;color:white;}
+.btn-danger{background:#ff4d4d;color:white;}
+.theme-toggle{
+  position:absolute;
+  top:20px;
+  right:20px;
+}
+@media(max-width:800px){
+  .dashboard{grid-template-columns:1fr;}
+}
+</style>
+</head>
+<body>
+
+<header>🧠 Smart Emotional State Simulator</header>
+<button class="theme-toggle btn-primary" onclick="UIRenderer.toggleTheme()">Toggle Theme</button>
+
+<div class="dashboard">
+
+<div class="card">
+  <div class="score-display" id="score">50</div>
+  <div class="mood-label" id="moodLabel">Neutral</div>
+  <div class="orb" id="moodOrb"></div>
+  <button class="btn-primary" onclick="Session.export()">Export Session</button>
+  <button class="btn-danger" onclick="Session.reset()">Reset</button>
+</div>
+
+<div class="card">
+  <canvas id="moodChart"></canvas>
+</div>
+
+<div class="card">
+  <h3>Event Log</h3>
+  <div class="log" id="eventLog"></div>
+</div>
+
+</div>
+
+<script>
+/* =========================
+   MOOD ENGINE MODULE
+========================= */
+const MoodEngine = (() => {
+  let score = 50;
+  const min = 0;
+  const max = 100;
+  let history = [];
+
+  function clamp(val){ return Math.min(max, Math.max(min,val)); }
+
+  function update(change, reason){
+    score = clamp(score + change);
+    const event = {
+      time: new Date().toLocaleTimeString(),
+      change,
+      reason,
+      score
+    };
+    history.push(event);
+    Session.store(event);
+    UIRenderer.update(score);
+    ChartController.addPoint(score);
+    Logger.log(event);
+  }
+
+  function getScore(){ return score; }
+  function reset(){
+    score = 50;
+    history=[];
+    UIRenderer.update(score);
+    ChartController.reset();
+    Logger.clear();
+  }
+
+  return {update,getScore,reset};
+})();
+
+/* =========================
+   EVENT TRACKER MODULE
+========================= */
+const EventTracker = (() => {
+  let lastKeyTime = 0;
+  let keyDownTime = 0;
+  let clickTimes = [];
+  let lastMouse = {x:0,y:0,time:0};
+
+  document.addEventListener("keydown",e=>{
+    keyDownTime = Date.now();
+    const now = Date.now();
+    if(now - lastKeyTime < 80){
+      MoodEngine.update(-5,"Typing Burst Detected");
+    }
+    lastKeyTime = now;
+  });
+
+  document.addEventListener("keyup",()=>{
+    const duration = Date.now() - keyDownTime;
+    if(duration > 500){
+      MoodEngine.update(-5,"Long Key Hold");
+    }
+  });
+
+  document.addEventListener("mousemove",e=>{
+    const now = Date.now();
+    if(lastMouse.time){
+      const dt = now - lastMouse.time;
+      const dx = e.clientX - lastMouse.x;
+      const dy = e.clientY - lastMouse.y;
+      const speed = Math.sqrt(dx*dx+dy*dy)/dt;
+      if(speed > 1.5){
+        MoodEngine.update(-10,"Aggressive Mouse Movement");
+      }
+      if(speed < 0.2){
+        MoodEngine.update(10,"Calm Movement");
+      }
+    }
+    lastMouse = {x:e.clientX,y:e.clientY,time:now};
+  });
+
+  document.addEventListener("click",()=>{
+    const now = Date.now();
+    clickTimes.push(now);
+    clickTimes = clickTimes.filter(t=>now-t<5000);
+    if(clickTimes.length>=10){
+      MoodEngine.update(-15,"Rapid Clicking Frustration");
+      clickTimes=[];
+    }
+  });
+
+  let idleTimer;
+  function resetIdle(){
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(()=>{
+      MoodEngine.update(-5,"Idle Drift");
+    },60000);
+  }
+  ["mousemove","keydown","click"].forEach(evt=>{
+    document.addEventListener(evt,resetIdle);
+  });
+  resetIdle();
+})();
+
+/* =========================
+   UI RENDERER MODULE
+========================= */
+const UIRenderer = (() => {
+  const scoreEl=document.getElementById("score");
+  const labelEl=document.getElementById("moodLabel");
+  const orb=document.getElementById("moodOrb");
+
+  function getMood(score){
+    if(score<=20)return {label:"Overstimulated",color:"red"};
+    if(score<=40)return {label:"Frustrated",color:"orange"};
+    if(score<=60)return {label:"Neutral",color:"gray"};
+    if(score<=80)return {label:"Calm",color:"blue"};
+    return {label:"Deep Focus",color:"green"};
+  }
+
+  function update(score){
+    scoreEl.textContent=score;
+    const mood=getMood(score);
+    labelEl.textContent=mood.label;
+    orb.style.background=mood.color;
+    orb.style.boxShadow=`0 0 30px ${mood.color}`;
+  }
+
+  function toggleTheme(){
+    if(document.body.style.background=="white"){
+      document.body.style.background="var(--bg)";
+      document.body.style.color="var(--text)";
+    }else{
+      document.body.style.background="white";
+      document.body.style.color="black";
+    }
+  }
+
+  update(50);
+  return {update,toggleTheme};
+})();
+
+/* =========================
+   LOGGER MODULE
+========================= */
+const Logger =(()=>{
+  const logEl=document.getElementById("eventLog");
+  let logs=[];
+  function log(event){
+    logs.unshift(event);
+    logs=logs.slice(0,10);
+    render();
+  }
+  function render(){
+    logEl.innerHTML=logs.map(e=>`[${e.time}] ${e.reason} (${e.change}) → ${e.score}`).join("<br>");
+  }
+  function clear(){logs=[];render();}
+  return{log,clear};
+})();
+
+/* =========================
+   CHART CONTROLLER MODULE
+========================= */
+const ChartController=(()=>{
+  const ctx=document.getElementById("moodChart");
+  const chart=new Chart(ctx,{
+    type:"line",
+    data:{labels:[],datasets:[{label:"Mood Score",data:[],borderColor:"#00e0ff",tension:0.3}]},
+    options:{animation:false,scales:{y:{min:0,max:100}}}
+  });
+  function addPoint(score){
+    chart.data.labels.push(new Date().toLocaleTimeString());
+    chart.data.datasets[0].data.push(score);
+    chart.update();
+  }
+  function reset(){
+    chart.data.labels=[];
+    chart.data.datasets[0].data=[];
+    chart.update();
+  }
+  return{addPoint,reset};
+})();
+
+/* =========================
+   SESSION MODULE
+========================= */
+const Session=(()=>{
+  let data=[];
+  function store(event){data.push(event);}
+  function exportData(){
+    const blob=new Blob([JSON.stringify(data,null,2)],{type:"application/json"});
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement("a");
+    a.href=url;
+    a.download="session.json";
+    a.click();
+  }
+  function reset(){
+    data=[];
+    MoodEngine.reset();
+  }
+  return{store,export:exportData,reset};
+})();
+</script>
+
+</body>
+</html>
